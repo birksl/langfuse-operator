@@ -267,6 +267,13 @@ func (r *LangfuseInstanceReconciler) reconcileDeployment(ctx context.Context, in
 	// spawn a fresh ReplicaSet on each flip.
 	preservePodTemplateAnnotations(existing, desired)
 
+	// A nil Replicas means another controller owns the count (HPA, or the
+	// circuit breaker holding the worker at zero). Carry the live value forward
+	// rather than letting the write reset it.
+	if desired.Spec.Replicas == nil {
+		desired.Spec.Replicas = existing.Spec.Replicas
+	}
+
 	// Update if spec changed
 	if !equality.Semantic.DeepEqual(existing.Spec, desired.Spec) {
 		existing.Spec = desired.Spec
@@ -346,13 +353,14 @@ func (r *LangfuseInstanceReconciler) updateStatus(ctx context.Context, instance,
 			return fmt.Errorf("getting worker deployment status: %w", err)
 		}
 	} else {
-		instance.Status.Worker = &v1alpha1.WorkerComponentStatus{
-			ComponentStatus: v1alpha1.ComponentStatus{
-				Replicas:      workerDeploy.Status.Replicas,
-				ReadyReplicas: workerDeploy.Status.ReadyReplicas,
-				Issues:        r.podIssuesFor(ctx, instance, componentWorker, workerDeploy),
-			},
+		// Mutate in place: CircuitBreakerActive/Reason are owned by the circuit
+		// breaker, and replacing the struct wipes them.
+		if instance.Status.Worker == nil {
+			instance.Status.Worker = &v1alpha1.WorkerComponentStatus{}
 		}
+		instance.Status.Worker.Replicas = workerDeploy.Status.Replicas
+		instance.Status.Worker.ReadyReplicas = workerDeploy.Status.ReadyReplicas
+		instance.Status.Worker.Issues = r.podIssuesFor(ctx, instance, componentWorker, workerDeploy)
 	}
 
 	instance.Status.Phase, instance.Status.Ready = derivePhase(instance)
